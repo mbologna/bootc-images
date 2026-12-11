@@ -65,12 +65,10 @@ runs:
         # shellcheck source=/dev/null
         source scripts/lib/image-tools.sh
         mkdir -p /workspace/bin
-        # Docker Hub answers a 500 now and then (run 48867490142): retry the pull.
-        for try in 1 2 3 4 5; do
-          docker pull -q "$IMAGE_REGCTL" >/dev/null && break
-          ((try < 5)) || exit 1
-          echo "pull failed, retrying in $((try * 15)) s"
-          sleep $((try * 15))
+        # Docker Hub answers a 500 now and then (run 48867490142): pull the tool
+        # images every job uses with retries, so one bad minute fails nothing.
+        for image in "$IMAGE_REGCTL" "$COSIGN_IMAGE"; do
+          "$GITHUB_ACTION_PATH/pull-retry.sh" "$image"
         done
         cid=$(docker create "$IMAGE_REGCTL")
         docker cp "$cid:/usr/local/bin/regctl" /workspace/bin/regctl

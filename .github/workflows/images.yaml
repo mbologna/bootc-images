@@ -93,6 +93,12 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/prepare
 
+      - name: Pull the server steps' tool images
+        run: |
+          for image in "$STEP_IMAGE" "$SYFT_IMAGE"; do
+            .github/actions/prepare/pull-retry.sh "$image"
+          done
+
       # The host's inputs (images/server/render.sh): SOPS off, every secret
       # variable undefined, in infra's CI job image with its pinned Ansible.
       - name: Render
