@@ -1,0 +1,70 @@
+name: Prepare an images job
+description: >-
+  Masks the build secrets, frees disk space, puts /workspace on the runner's
+  biggest disk, clones infra at the commit to build, and copies regctl out of
+  its pinned image. The job's env must carry CI_BUILD (the build secrets JSON)
+  and INFRA_SHA (empty: infra's main).
+runs:
+  using: composite
+  steps:
+    - name: Mask the build secrets
+      shell: bash
+      run: |
+        set -euo pipefail
+        # GitHub masks CI_BUILD as a whole; mask each value in it too, and
+        # each line of the PEM keys, so no step can print one.
+        printf '%s' "$CI_BUILD" | jq -r 'to_entries[] | .value | tostring | split("\n")[]' |
+          while IFS= read -r v; do
+            [[ ${#v} -ge 8 && $v != -----* ]] && echo "::add-mask::$v"
+          done
+
+    - name: Free disk space and put /workspace on the biggest disk
+      shell: bash
+      run: |
+        set -euo pipefail
+        # The runner image's toolchains this job never uses (about 30 GB).
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+          /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift
+        docker system prune -af >/dev/null
+        root=$(df --output=avail -B1 / | tail -1)
+        mnt=$(df --output=avail -B1 /mnt 2>/dev/null | tail -1 || echo 0)
+        base=/
+        ((mnt > root)) && base=/mnt
+        sudo mkdir -p "${base%/}/workspace"
+        [[ $base == / ]] || sudo ln -sfn /mnt/workspace /workspace
+        sudo chown "$(id -u):$(id -g)" /workspace/
+        df -h / /mnt 2>/dev/null || df -h /
+
+    - name: Clone infra
+      shell: bash
+      run: |
+        set -euo pipefail
+        # The Codeberg token as an http header through git's environment
+        # config, never in a URL or argv (as infra's Cloud Build jobs do).
+        token=$(printf '%s' "$CI_BUILD" | jq -r '.codeberg_token // empty')
+        [[ -n $token ]] || { echo "the CI_BUILD secret has no codeberg_token" >&2; exit 1; }
+        export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://codeberg.org/.extraheader
+        export GIT_CONFIG_VALUE_0="Authorization: token $token"
+        git clone -q https://codeberg.org/mbologna/infra.git /workspace/src
+        cd /workspace/src
+        git -c advice.detachedHead=false checkout -q "${INFRA_SHA:-origin/main}"
+        echo "infra at $(git rev-parse HEAD)"
+        # The tool images infra pins: Renovate keeps them current there.
+        {
+          echo "COSIGN_IMAGE=$(grep -m1 -oE 'gcr\.io/projectsigstore/cosign:[^[:space:]]+' images/cloudbuild.yaml)"
+          echo "SYFT_IMAGE=$(grep -m1 -oE 'docker\.io/anchore/syft:[^[:space:]]+' images/cloudbuild.yaml)"
+          echo "STEP_IMAGE=$(sed -nE 's/^image="([^"]+)"$/\1/p' ci/step.sh)"
+          echo "IMAGE_TAG=$(date -u +%Y%m%d)-$(git rev-parse --short HEAD)"
+        } >>"$GITHUB_ENV"
+
+    - name: Copy regctl out of its pinned image
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd /workspace/src
+        # shellcheck source=/dev/null
+        source scripts/lib/image-tools.sh
+        mkdir -p /workspace/bin
+        cid=$(docker create "$IMAGE_REGCTL")
+        docker cp "$cid:/usr/local/bin/regctl" /workspace/bin/regctl
+        docker rm "$cid" >/dev/null
