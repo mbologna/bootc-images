@@ -181,13 +181,14 @@ jobs:
 
       # The signed image's content-<hash> tag (only now, so an image that never
       # got its signature is built again rather than skipped), then the channel
-      # tags (scripts/image-promote.sh). oscar and yankee have channels; papa's
-      # image stays at :candidate, which papa's install tracks.
+      # tags (scripts/image-promote.sh). On every run, changed or not: :stable
+      # follows :candidate after 3 days, usually on a run that built nothing.
+      # oscar and yankee have channels; papa's image stays at :candidate, which
+      # papa's install tracks.
       - name: Promote
-        if: steps.build.outputs.changed == 'true'
         working-directory: /workspace/src
         run: |
-          [[ -s /workspace/content-tags ]] || { echo "nothing published: nothing to promote"; exit 0; }
+          touch /workspace/content-tags
           case $HOST in
             oscar | yankee) export PROMOTE_REPO=ghcr.io/mbologna/server-$HOST ;;
             *) export PROMOTE_REPO= ;;
@@ -201,7 +202,7 @@ jobs:
             while read -r ref content; do
               regctl image copy "$ref" "${ref%@*}:$content"
             done </workspace/content-tags
-            [[ -n $PROMOTE_REPO ]] || exit 0
+            [[ -n $PROMOTE_REPO ]] || { echo "no channels for this host"; exit 0; }
             flags=()
             [[ ${CI_URGENCY:-} == security ]] && flags+=(--security)
             scripts/image-promote.sh "${flags[@]}" "$PROMOTE_REPO"'
